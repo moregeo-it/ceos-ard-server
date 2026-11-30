@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from conftest import DATA, FORK, file_url, git
+from conftest import DATA, FORK, REPOSITORY, file_url, git
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from openapi_validation import validate_response
@@ -453,6 +453,139 @@ def test_threads_on_deleted_files_are_outdated(client, workspace):
 
     client.patch(file_url(workspace, "files", FILE), json={"operation": "revert"})
     assert threads(client, workspace)[0]["outdated"] is False
+
+
+def selection(path: str, text: str) -> dict:
+    """A selection of the first occurrence of `text` in the file as in the test repository (ASCII, so offsets are indices)."""
+    start = REPOSITORY[path.lstrip("/")].index(text)
+    return {"view": "source", "from": start, "to": start + len(text), "text": text}
+
+
+def start_thread_on_text(client: TestClient, workspace: dict, path: str = REQUIREMENT, text: str = "machine readable") -> dict:
+    response = client.post(threads_url(workspace), json={"path": path, "body": "Which format?", "selection": selection(path, text)})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def save(client: TestClient, workspace: dict, path: str, content: str):
+    response = client.put(file_url(workspace, "files", path), content=content)
+    assert response.status_code in (200, 201), response.text
+
+
+def test_start_a_thread_on_selected_text(client, workspace, events):
+    thread = start_thread_on_text(client, workspace)
+
+    anchor = thread["anchor"]
+    assert anchor["view"] == "source"
+    assert anchor["field"] == "/requirements/threshold/description"
+    assert (anchor["quote"], anchor["prefix"], anchor["suffix"]) == ("machine readable", "Metadata shall be ", ".")
+    assert anchor["lines"] == {"start": 6, "end": 6}
+    assert len(anchor["commit"]) == 40
+    start = REPOSITORY[REQUIREMENT[1:]].index("machine readable")
+    assert anchor["position"] == {"from": start, "to": start + 16, "start_line": 6, "end_line": 6}
+    assert thread["outdated"] is False
+
+    assert threads(client, workspace) == [thread]
+    assert events == [("thread.created", {"actor_user_id": thread["created_by"]["user_id"], "path": REQUIREMENT, "thread": thread})]
+
+
+def test_threads_on_text_follow_it(client, workspace):
+    on_text = start_thread_on_text(client, workspace)
+    start_thread(client, workspace)
+    original = REPOSITORY[REQUIREMENT[1:]]
+
+    save(client, workspace, REQUIREMENT, "# Moved down\n" + original)
+    response = client.get(threads_url(workspace), params={"path": REQUIREMENT})
+    assert response.status_code == 200, response.text
+    [thread] = response.json()
+    assert thread["id"] == on_text["id"]
+    assert thread["anchor"]["position"]["start_line"] == 7
+    assert thread["anchor"]["lines"] == {"start": 6, "end": 6}
+
+    save(client, workspace, REQUIREMENT, original.replace("machine readable", "in JSON"))
+    [thread] = [thread for thread in threads(client, workspace) if thread["path"] == REQUIREMENT]
+    assert thread["outdated"] is True
+    assert thread["anchor"]["position"] is None
+    assert thread["anchor"]["field"] == "/requirements/threshold/description"
+
+    client.patch(file_url(workspace, "files", REQUIREMENT), json={"operation": "revert"})
+    [thread] = [thread for thread in threads(client, workspace) if thread["path"] == REQUIREMENT]
+    assert thread["outdated"] is False
+    assert thread["anchor"]["position"]["start_line"] == 6
+
+
+def test_threads_on_text_follow_renames(client, workspace):
+    thread = start_thread_on_text(client, workspace)
+    response = client.patch(file_url(workspace, "files", REQUIREMENT), json={"operation": "rename", "target": "renamed.yaml"})
+    assert response.status_code == 200, response.text
+
+    [moved] = threads(client, workspace)
+    assert moved["path"] == "/requirements/general/renamed.yaml"
+    assert moved["anchor"]["position"] == thread["anchor"]["position"]
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        # The owner's unsaved changes, or a file that changed since the client loaded it
+        ({"text": "machine-readable"}, 409),
+        ({"from": 0}, 409),
+        # Only the indentation before "threshold"
+        ({"from": REPOSITORY[REQUIREMENT[1:]].index("  threshold"), "to": REPOSITORY[REQUIREMENT[1:]].index("threshold"), "text": "  "}, 422),
+        ({"to": 100000}, 422),
+        ({"view": "preview"}, 422),
+    ],
+)
+def test_selections_must_match_the_saved_file(client, workspace, change, code):
+    response = client.post(
+        threads_url(workspace), json={"path": REQUIREMENT, "body": "Comment", "selection": {**selection(REQUIREMENT, "machine readable"), **change}}
+    )
+    assert response.status_code == code, response.text
+
+
+def test_start_a_thread_on_text_selected_in_a_form(client, workspace):
+    form_selection = {"view": "form", "field": "/description", "text": "agreement", "prefix": "Closeness of ", "suffix": "."}
+    response = client.post(threads_url(workspace), json={"path": FILE, "body": "Which agreement?", "selection": form_selection})
+    assert response.status_code == 201, response.text
+
+    anchor = response.json()["anchor"]
+    assert (anchor["view"], anchor["field"], anchor["quote"]) == ("form", "/description", "agreement")
+    start = REPOSITORY[FILE[1:]].index("agreement")
+    assert anchor["position"] == {"from": start, "to": start + 9, "start_line": 2, "end_line": 2}
+
+    form_selection["text"] = "disagreement"
+    response = client.post(threads_url(workspace), json={"path": FILE, "body": "Comment", "selection": form_selection})
+    assert response.status_code == 409, response.text
+
+
+def test_text_is_selected_in_any_text_format(client, workspace):
+    # E.g. the AsciiDoc of OGC documents, which a form editor shows with fields of its own
+    with SessionLocal() as db:
+        folder = db.get(GitWorkspace, workspace["id"]).abs_path / "sections"
+    (folder / "clause.adoc").write_text("== Scope\n\nThis standard defines pixels.\n", encoding="utf-8")
+    path = "/sections/clause.adoc"
+
+    start = len("== Scope\n\nThis standard defines ")
+    source_selection = {"view": "source", "from": start, "to": start + 6, "text": "pixels"}
+    response = client.post(threads_url(workspace), json={"path": path, "body": "Comment", "selection": source_selection})
+    assert response.status_code == 201, response.text
+    assert response.json()["anchor"]["field"] is None
+
+    form_selection = {"view": "form", "field": "/clauses/0/text", "text": "pixels", "prefix": "defines ", "suffix": "."}
+    response = client.post(threads_url(workspace), json={"path": path, "body": "Comment", "selection": form_selection})
+    assert response.status_code == 201, response.text
+    anchor = response.json()["anchor"]
+    assert anchor["field"] == "/clauses/0/text"
+    assert anchor["position"]["from"] == start
+
+
+def test_text_can_only_be_selected_in_text_files(client, workspace):
+    save(client, workspace, "/images/logo.png", "machine readable")
+    response = client.post(
+        threads_url(workspace),
+        json={"path": "/images/logo.png", "body": "Comment", "selection": {"view": "source", "from": 0, "to": 7, "text": "machine"}},
+    )
+    assert response.status_code == 422, response.text
 
 
 def test_comments_are_read_only_when_archived(client, workspace):

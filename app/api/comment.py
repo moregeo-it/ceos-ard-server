@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -24,17 +24,18 @@ router = APIRouter(tags=["Comments"])
 )
 async def list_threads(
     workspace_id: str,
+    path: str | None = Query(None, description="Only the threads on this file, e.g. to update them after it was saved"),
     db: Session = Depends(get_db),
     current_user: dict[str, Any] = Depends(require_github_user),
     comment_service: CommentService = Depends(get_comment_service),
 ):
     with internal_errors("list comment threads", logger):
-        return await comment_service.list_threads(db=db, workspace_id=workspace_id, user=current_user["user"])
+        return await comment_service.list_threads(db=db, workspace_id=workspace_id, user=current_user["user"], path=path)
 
 
 @router.post(
     "/workspaces/{workspace_id}/threads",
-    summary="Start a comment thread on a file",
+    summary="Start a comment thread on a file or on text selected in it",
     response_model=ThreadResponse,
     status_code=status.HTTP_201_CREATED,
 )

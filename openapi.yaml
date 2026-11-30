@@ -2090,11 +2090,22 @@ paths:
 
         A thread follows its file when the file is renamed (see `previous_paths`). It is `outdated`
         while its file doesn't exist, e.g. after a deletion, and current again when the file comes back.
+
+        A thread on selected text (see `anchor`) is found again in the file as saved now: in its field,
+        then anywhere in the file. It is `outdated` while the text can't be found, and current again
+        when it comes back, e.g. after a revert. As saving moves the text, clients reload the threads
+        of a file on `file.saved` and `file.reverted`, e.g. with `path`.
       operationId: listThreads
       tags:
         - Comments
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
+        - name: path
+          in: query
+          required: false
+          description: Only the threads on this file, e.g. `/requirements/x.yaml`.
+          schema:
+            type: string
       responses:
         '200':
           description: The threads of the workspace
@@ -2118,10 +2129,14 @@ paths:
                 $ref: '#/components/schemas/Error'
 
     post:
-      summary: Start a comment thread on a file
+      summary: Start a comment thread on a file or on text selected in it
       description: |
-        Starts a thread with its first comment on a file of the workspace. Owner and commenters only,
-        not on an archived workspace. Sends `thread.created`.
+        Starts a thread with its first comment on a file of the workspace, or with `selection` on
+        text selected in the file as saved: in its source, or in a field of the form editor.
+        Owner and commenters only, not on an archived workspace. Sends `thread.created`.
+
+        Text can be selected in any UTF-8 text file, e.g. YAML, Markdown, AsciiDoc and BibTeX, not in
+        PDFs or images. In a YAML file, the server records the field around the selection.
       operationId: createThread
       tags:
         - Comments
@@ -2165,8 +2180,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '409':
+          description: The saved file doesn't have the selected text (at the selected range, for the source), e.g. it changed since the client loaded it, or the owner has unsaved changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '422':
-          description: Invalid request data, e.g. an empty comment
+          description: Invalid request data, e.g. an empty comment, only whitespace selected, or a selection in a file that isn't text
           content:
             application/json:
               schema:
@@ -3599,7 +3620,7 @@ components:
         - `collaborator.revoked`: access revoked via `DELETE .../collaborators/{collaboratorId}`; sent only to the target (see `target_user_id`) and closes their connection.
         - `collaborator.updated`: the owner changed the target's mode via `PATCH .../collaborators/{collaboratorId}`; sent only to the target, who refetches the workspace for its new `viewer_role`.
         - `thread.created`: a comment thread was started via `POST .../threads` (see `thread`).
-        - `thread.updated`: a thread was resolved or reopened, or one of its comments was added, edited or deleted (see `thread`). Threads also follow `file.renamed`, and `file.reverted` with an `old_path`, without an event of their own: clients move them like the file. Likewise, they follow files renamed on GitHub with `workspace.synced`, which clients answer by reloading the threads.
+        - `thread.updated`: a thread was resolved or reopened, or one of its comments was added, edited or deleted (see `thread`). Threads also follow `file.renamed`, and `file.reverted` with an `old_path`, without an event of their own: clients move them like the file. Likewise, they follow files renamed on GitHub with `workspace.synced`, which clients answer by reloading the threads. Threads on selected text move with the text, also without an event: clients reload the threads of a file on `file.saved` and `file.reverted` (`GET .../threads?path=`).
         - `thread.deleted`: the last comment of a thread was deleted and nothing was left of it (see `thread_id`). Threads can't be deleted as such.
         - `workspace.archived`: workspace archived via `PATCH .../{workspaceId}`.
         - `workspace.deleted`: workspace deleted via `DELETE .../{workspaceId}`; closes the connection for everyone.
@@ -4492,6 +4513,7 @@ components:
         - previous_paths
         - status
         - outdated
+        - anchor
         - created_by
         - created_at
         - updated_at
@@ -4517,7 +4539,12 @@ components:
           $ref: '#/components/schemas/ThreadStatus'
         outdated:
           type: boolean
-          description: The file doesn't exist in the workspace, e.g. it was deleted.
+          description: The file doesn't exist in the workspace, e.g. it was deleted, or the selected text can't be found in it.
+        anchor:
+          oneOf:
+            - $ref: '#/components/schemas/ThreadAnchor'
+            - type: "null"
+          description: The selected text the thread is on; null for a thread on the whole file.
         created_by:
           $ref: '#/components/schemas/CommentAuthor'
         created_at:
@@ -4542,6 +4569,154 @@ components:
           items:
             $ref: '#/components/schemas/Comment'
 
+    TextPosition:
+      type: object
+      description: |
+        A range of a file's text. Offsets count UTF-16 code units in the text with `\n` line breaks,
+        as editors and browsers do.
+      required:
+        - from
+        - to
+        - start_line
+        - end_line
+      properties:
+        from:
+          type: integer
+          minimum: 0
+        to:
+          type: integer
+          minimum: 0
+          description: Exclusive.
+        start_line:
+          type: integer
+          minimum: 1
+        end_line:
+          type: integer
+          minimum: 1
+          description: The line of the last selected character.
+
+    ThreadAnchor:
+      type: object
+      description: |
+        The text a thread is on. `quote`, `prefix` and `suffix` are taken from the field's value in
+        a YAML file, without indentation, and from the file elsewhere, or when the selection spans
+        several fields.
+      required:
+        - view
+        - field
+        - quote
+        - prefix
+        - suffix
+        - lines
+        - commit
+        - position
+      properties:
+        view:
+          type: string
+          enum:
+            - source
+            - preview
+            - form
+          description: Where the text was selected.
+        field:
+          type:
+            - string
+            - "null"
+          description: |
+            JSON Pointer of the field the text is in, e.g. `/requirements/threshold/description`.
+            In a YAML file, where the text is now, or where it was while it can't be found. In other
+            formats, the field of the form data it was selected in (see `FormSelection`). Null for text
+            selected in the source outside YAML fields.
+        quote:
+          type: string
+          description: The selected text.
+        prefix:
+          type: string
+          description: Up to 30 characters before it.
+        suffix:
+          type: string
+          description: Up to 30 characters after it.
+        lines:
+          type: object
+          description: The first and last line of the selection when the thread was started (1-based).
+          required:
+            - start
+            - end
+          properties:
+            start:
+              type: integer
+            end:
+              type: integer
+        commit:
+          type:
+            - string
+            - "null"
+          description: The commit the workspace was at when the thread was started. `lines` refer to the saved file then, which may have had changes on top of it.
+        position:
+          oneOf:
+            - $ref: '#/components/schemas/TextPosition'
+            - type: "null"
+          description: Where the text is in the file now; null while it can't be found (`outdated`).
+
+    SourceSelection:
+      type: object
+      description: Text selected in the source of a file, as saved.
+      required:
+        - view
+        - from
+        - to
+        - text
+      properties:
+        view:
+          type: string
+          enum:
+            - source
+        from:
+          type: integer
+          minimum: 0
+          description: UTF-16 offset in the text with `\n` line breaks, as in `TextPosition`.
+        to:
+          type: integer
+          minimum: 1
+          description: Exclusive.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 10000
+          description: The selected text as the client has it; the server checks that the saved file has it at the range.
+
+    FormSelection:
+      type: object
+      description: |
+        Text selected in a field of the form editor, as the form shows it. The server searches the file
+        as saved for it, in the field if the file is YAML and `field` is a path in it, and else in the
+        whole file, telling repeated passages apart by `prefix` and `suffix`.
+      required:
+        - view
+        - field
+        - text
+      properties:
+        view:
+          type: string
+          enum:
+            - form
+        field:
+          type: string
+          description: JSON Pointer of the field in the form data, e.g. `/description`.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 10000
+          description: The selected text.
+        prefix:
+          type: string
+          maxLength: 1000
+          description: The text of the field before the selection; the server keeps the last 30 characters.
+        suffix:
+          type: string
+          maxLength: 1000
+          description: The text of the field after the selection; the server keeps the first 30 characters.
+
     ThreadCreateRequest:
       type: object
       required:
@@ -4556,6 +4731,16 @@ components:
           minLength: 1
           maxLength: 10000
           description: The first comment in Markdown.
+        selection:
+          oneOf:
+            - $ref: '#/components/schemas/SourceSelection'
+            - $ref: '#/components/schemas/FormSelection'
+          discriminator:
+            propertyName: view
+            mapping:
+              source: '#/components/schemas/SourceSelection'
+              form: '#/components/schemas/FormSelection'
+          description: The text the thread is on; the whole file if omitted.
 
     ThreadUpdateRequest:
       type: object
