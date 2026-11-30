@@ -212,6 +212,13 @@ def test_saving_an_existing_file(client, workspace, events):
     assert events == [("file.saved", "/README.md")]
 
 
+def test_file_contents_are_never_taken_from_a_cache(client, workspace):
+    # Browsers would otherwise reuse a response without asking, and miss saves from other tabs
+    response = client.get(file_url(workspace, "files", "/README.md"))
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["etag"]
+
+
 @pytest.mark.parametrize("streamed", [False, True], ids=["content-length", "streamed"])
 def test_files_over_the_limit_are_refused(client, workspace, events, streamed):
     content = b"x" * (MB + 1)
