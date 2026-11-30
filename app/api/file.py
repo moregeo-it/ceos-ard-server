@@ -82,7 +82,9 @@ async def read_file_content(
     with internal_errors("read file", logger):
         file_info = await file_service.read_file_content(db=db, workspace_id=workspace_id, file_path=file_path, user_id=current_user["user"].id)
 
-        return StarletteFileResponse(file_info["path"], media_type=file_info["media_type"], headers=USER_CONTENT_HEADERS)
+        # Revalidated on every read: the file changes with saves from other tabs and users
+        headers = {**USER_CONTENT_HEADERS, "Cache-Control": "no-cache"}
+        return StarletteFileResponse(file_info["path"], media_type=file_info["media_type"], headers=headers)
 
 
 @router.put(
