@@ -13,6 +13,7 @@ from starlette.background import BackgroundTask
 
 from app.db.database import get_db
 from app.dependencies import get_preview_service
+from app.schemas.problems import ProblemReportsResponse
 from app.schemas.workspace import SelectionItem
 from app.services.auth_service import require_github_user
 from app.services.preview_service import PreviewService
@@ -73,6 +74,24 @@ async def get_current_preview(
         return Response(
             content=html, status_code=status.HTTP_200_OK, media_type="text/html", headers={"Cache-Control": "no-store", **USER_CONTENT_HEADERS}
         )
+
+
+@router.get(
+    "/{workspace_id}/problems",
+    summary="Get the problems of the workspace",
+    description="The last report of each check that found problems in the workspace's content, e.g. the last preview build",
+    status_code=status.HTTP_200_OK,
+    response_model=ProblemReportsResponse,
+    response_model_exclude_none=True,
+)
+async def get_problems(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict[str, Any] = Depends(require_github_user),
+    preview_service: PreviewService = Depends(get_preview_service),
+):
+    with internal_errors("get problems", logger):
+        return preview_service.get_problems(db=db, workspace_id=workspace_id, user_id=current_user["user"].id)
 
 
 @router.get(

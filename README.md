@@ -326,7 +326,7 @@ Every response the tests receive is checked against [`openapi.yaml`](openapi.yam
 The sandbox tests only run on Linux with bubblewrap. With `CEOS_ARD_CHECKOUT` set to a checkout of
 ceos-org/ceos-ard, the tests also build malicious content with the real toolchain, which needs the network.
 With `CEOS_ARD_HISTORY` set to a clone of ceos-org/ceos-ard with its history, they build the content of every
-commit that changed the CLI version with exactly that version, one toolchain each (set `TOOLCHAINS_ROOT` to keep
+commit that changed the CLI version to 0.8.0 or later with exactly that version, one toolchain each (set `TOOLCHAINS_ROOT` to keep
 them between runs).
 
 ## 🐳 Database

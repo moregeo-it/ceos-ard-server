@@ -16,7 +16,8 @@ from app.services.events_service import event_broker
 from app.utils import limits
 from app.utils.cli_utils import check_toolchains_root
 from app.utils.toolchains import Toolchain, ToolchainError, Toolchains, ToolchainSpec, _manifest, toolchains
-from app.workspace_types.ceos_ard import cli_toolchain_spec, cli_version
+from app.workspace_types import get_type
+from app.workspace_types.ceos_ard import cli_problems, cli_toolchain_spec, cli_version
 
 CLI_PYPROJECT = """
 [project]
@@ -32,6 +33,7 @@ pandoc-crossref = "==0.3.22"
 FAKE_CLI_SH = """#!/bin/sh
 while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
 echo "<p>CLI {version}</p>" > "$out.html"
+echo "[]"
 """
 FAKE_CLI_BAT = """@echo off
 :loop
@@ -41,7 +43,22 @@ shift
 goto loop
 :done
 echo ^<p^>CLI {version}^</p^> > "%out%.html"
+echo []
 """
+# What `ceos-ard generate ... -f json` prints when the content fails, with what the server drops
+PROBLEMS_JSON = (
+    '[{"file": "pfs/NRB/document.yaml", "line": 3, "column": 1, "severity": "error", "message": "Unknown PFS XYZ"},'
+    ' {"pfs": "NRB", "line": 0, "severity": "warning", "message": "Glossary term x is deprecated", "extra": "dropped"},'
+    ' {"severity": "fatal"}]'
+)
+# By version: CLIs that fail because of the content, and without printing problems, e.g. a crash; as shell script and batch file
+FAILING_CLIS = {
+    "0.8.4": (
+        f"#!/bin/sh\necho 'Generating NRB' >&2\necho '{PROBLEMS_JSON}'\nexit 1\n",
+        f"@echo off\necho Generating NRB 1>&2\necho {PROBLEMS_JSON}\nexit /b 1\n",
+    ),
+    "0.8.5": ("#!/bin/sh\necho 'Traceback (most recent call last):'\nexit 1\n", "@echo off\necho Traceback (most recent call last):\nexit /b 1\n"),
+}
 # Leaves its documents as symlinks to a secret of the server, which the sandbox doesn't show it
 FAKE_CLI_LINKS_SH = """#!/bin/sh
 while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
@@ -63,13 +80,13 @@ def requirements(tmp_path: Path, text: str) -> Path:
 @pytest.mark.parametrize(
     ("text", "version"),
     [
-        ("ceos-ard-cli~=0.5.9\n", "0.5.9"),
-        ("ceos-ard-cli==0.5.9", "0.5.9"),
-        ("# The CLI\nCEOS_ARD_CLI ~= 0.4.0  # pinned\n\n", "0.4.0"),
+        ("ceos-ard-cli~=0.8.1\n", "0.8.1"),
+        ("ceos-ard-cli==0.8.1", "0.8.1"),
+        ("# The CLI\nCEOS_ARD_CLI ~= 0.8.0  # pinned\n\n", "0.8.0"),
     ],
 )
 def test_the_cli_version_is_exactly_the_one_given_until_1_0(tmp_path, text, version):
-    assert cli_version(requirements(tmp_path, text), installed=["ceos-ard-cli-0.5.10", "ceos-ard-cli-0.9.0"]) == version
+    assert cli_version(requirements(tmp_path, text), installed=["ceos-ard-cli-0.8.10", "ceos-ard-cli-0.9.0"]) == version
 
 
 def test_from_1_0_the_highest_installed_cli_version_within_the_range(tmp_path):
@@ -163,16 +180,17 @@ def fake_toolchains(tmp_path, monkeypatch):
     monkeypatch.setattr(toolchains, "root", tmp_path / "toolchains")
     secret = tmp_path / "secret.txt"
     secret.write_text("SECRET_KEY=must-not-leak")
-    for version in ("0.5.9", "0.6.0", "0.6.1", "0.6.2"):
+    for version in ("0.8.0", "0.8.1", "0.8.2", "0.8.3", *FAILING_CLIS):
         name = f"ceos-ard-cli-{version}"
         if sys.platform == "win32":
             cli = toolchains.env(name) / "Scripts" / "ceos-ard.bat"
             content = FAKE_CLI_BAT
         else:
             cli = toolchains.env(name) / "bin" / "ceos-ard"
-            content = {"0.6.1": FAKE_CLI_LINKS_SH, "0.6.2": FAKE_CLI_FLOOD_SH}.get(version, FAKE_CLI_SH)
+            content = {"0.8.2": FAKE_CLI_LINKS_SH, "0.8.3": FAKE_CLI_FLOOD_SH}.get(version, FAKE_CLI_SH)
+        content = FAILING_CLIS[version][sys.platform == "win32"] if version in FAILING_CLIS else content.format(version=version, secret=secret)
         cli.parent.mkdir(parents=True)
-        cli.write_text(content.format(version=version, secret=secret), newline="\n" if sys.platform != "win32" else "\r\n")
+        cli.write_text(content, newline="\n" if sys.platform != "win32" else "\r\n")
         cli.chmod(0o755)
         (toolchains.path(name) / ".ready").touch()
 
@@ -188,15 +206,56 @@ def save_requirements(client, workspace, text):
 
 
 def test_each_workspace_builds_with_its_cli_version(client, workspace, fake_toolchains):
-    save_requirements(client, workspace, "ceos-ard-cli~=0.5.9\n")
+    save_requirements(client, workspace, "ceos-ard-cli~=0.8.0\n")
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 200, response.text
-    assert "<p>CLI 0.5.9</p>" in response.text
+    assert "<p>CLI 0.8.0</p>" in response.text
 
-    save_requirements(client, workspace, "ceos-ard-cli==0.6.0\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.1\n")
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 200, response.text
-    assert "<p>CLI 0.6.0</p>" in response.text
+    assert "<p>CLI 0.8.1</p>" in response.text
+
+
+def test_builds_print_their_problems_as_json():
+    command = get_type("ceos-ard").build_command(Path("workspace"), ["NRB"], "build/NRB", None)
+    assert command[:3] == ["ceos-ard", "generate", "NRB"]
+    assert command[-2:] == ["-f", "json"]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [b"", b"Traceback (most recent call last):", b'{"severity": "error", "message": "x"}', b"[" * 100_000],
+    ids=["empty", "text", "no list", "too deep"],
+)
+def test_output_that_is_no_list_of_problems_is_not_read(stdout):
+    assert cli_problems(stdout) is None
+
+
+def test_builds_that_fail_because_of_the_content_answer_with_their_problems(client, workspace, fake_toolchains):
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.4\n")
+    # Only the documented fields with valid values
+    detail = {
+        "message": "Generating the document failed with 1 error",
+        "problems": [
+            {"file": "pfs/NRB/document.yaml", "line": 3, "column": 1, "severity": "error", "message": "Unknown PFS XYZ"},
+            {"pfs": "NRB", "severity": "warning", "message": "Glossary term x is deprecated"},
+        ],
+    }
+    response = client.post(f"/workspaces/{workspace['id']}/previews")
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == detail
+
+    response = client.get(f"/workspaces/{workspace['id']}/download", params={"format": "pdf", "selection": ["NRB"]})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == detail
+
+
+def test_builds_that_fail_without_problems_keep_the_generic_error(client, workspace, fake_toolchains):
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.5\n")
+    response = client.post(f"/workspaces/{workspace['id']}/previews")
+    assert response.status_code == 500, response.text
+    assert response.json()["detail"] == "Generating document failed, likely one of the changes caused an issue (e.g., invalid YAML)."
 
 
 def test_a_build_reports_problems_with_the_cli_version(client, workspace, fake_toolchains):
@@ -209,15 +268,15 @@ def test_a_build_reports_problems_with_the_cli_version(client, workspace, fake_t
     assert response.status_code == 500, response.text
     assert "may only contain one line" in response.json()["detail"]
 
-    save_requirements(client, workspace, "ceos-ard-cli~=0.5.8\n")
+    save_requirements(client, workspace, "ceos-ard-cli~=0.8.8\n")
     response = client.get(f"/workspaces/{workspace['id']}/download", params={"format": "pdf", "selection": ["NRB"]})
     assert response.status_code == 500, response.text
-    assert response.json()["detail"] == "The toolchain ceos-ard-cli-0.5.8 isn't installed"
+    assert response.json()["detail"] == "The toolchain ceos-ard-cli-0.8.8 isn't installed"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Symlinks need extra rights on Windows")
 def test_documents_left_as_symlinks_are_not_read(client, workspace, fake_toolchains):
-    save_requirements(client, workspace, "ceos-ard-cli==0.6.1\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.2\n")
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 500, response.text
     assert response.json()["detail"] == "The build produced no preview"
@@ -230,7 +289,7 @@ def test_documents_left_as_symlinks_are_not_read(client, workspace, fake_toolcha
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Symlinks need extra rights on Windows")
 def test_builds_do_not_write_through_a_symlinked_build_folder(client, workspace, fake_toolchains, tmp_path):
-    save_requirements(client, workspace, "ceos-ard-cli==0.5.9\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.0\n")
     with SessionLocal() as db:
         root = db.get(GitWorkspace, workspace["id"]).abs_path
     (tmp_path / "elsewhere").mkdir()
@@ -249,7 +308,7 @@ def test_builds_do_not_write_through_a_symlinked_build_folder(client, workspace,
 
 
 def test_previews_too_large_to_hold_in_memory_are_refused(client, workspace, fake_toolchains, monkeypatch):
-    save_requirements(client, workspace, "ceos-ard-cli==0.5.9\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.0\n")
     monkeypatch.setattr(limits, "MAX_PREVIEW_SIZE", 5)
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 500, response.text
@@ -259,7 +318,7 @@ def test_previews_too_large_to_hold_in_memory_are_refused(client, workspace, fak
 @pytest.mark.skipif(sys.platform == "win32", reason="The fake CLI is a shell script")
 def test_builds_that_write_too_much_are_stopped_and_removed(client, workspace, fake_toolchains, monkeypatch):
     monkeypatch.setattr(settings, "BUILD_OUTPUT_MAX", "5M")
-    save_requirements(client, workspace, "ceos-ard-cli==0.6.2\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.3\n")
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 500, response.text
     assert response.json()["detail"] == "Generating the document wrote too much and was stopped."
@@ -267,9 +326,9 @@ def test_builds_that_write_too_much_are_stopped_and_removed(client, workspace, f
         assert not (db.get(GitWorkspace, workspace["id"]).abs_path / "build").exists()
 
 
-def test_cli_versions_before_the_first_pin_are_refused(tmp_path):
-    with pytest.raises(ToolchainError, match="too old, at least 0.4.0"):
-        cli_version(requirements(tmp_path, "ceos-ard-cli==0.3.0"))
+def test_cli_versions_without_json_problems_are_refused(tmp_path):
+    with pytest.raises(ToolchainError, match="too old, at least 0.8.0"):
+        cli_version(requirements(tmp_path, "ceos-ard-cli==0.7.0"))
 
 
 @pytest.mark.parametrize(
@@ -383,10 +442,10 @@ def test_the_default_toolchains_root_is_accepted(monkeypatch, tmp_path):
 def test_installs_are_announced_before_the_build(client, workspace, fake_toolchains, monkeypatch):
     emitted = []
     monkeypatch.setattr(event_broker, "emit", lambda workspace_id, event_type, **fields: emitted.append((event_type.value, fields)))
-    save_requirements(client, workspace, "ceos-ard-cli==0.6.3\n")
+    save_requirements(client, workspace, "ceos-ard-cli==0.8.9\n")
     response = client.post(f"/workspaces/{workspace['id']}/previews")
     assert response.status_code == 500, response.text
-    assert [fields["toolchain"] for event, fields in emitted if event == "preview.preparing"] == ["ceos-ard-cli-0.6.3"]
+    assert [fields["toolchain"] for event, fields in emitted if event == "preview.preparing"] == ["ceos-ard-cli-0.8.9"]
 
 
 def test_only_a_few_installs_wait_at_once(tmp_path):

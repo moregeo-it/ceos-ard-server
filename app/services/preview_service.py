@@ -4,14 +4,17 @@ import logging
 import re
 import shutil
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.models.problem_report import ProblemReport
 from app.models.workspace import GitWorkspace, WorkspaceStatus
 from app.schemas.events import EventType
+from app.schemas.problems import ProblemReportResponse, ProblemReportsResponse
 from app.services.build_service import BuildService
 from app.services.events_service import EventBroker, event_broker
 from app.services.workspace_service import WorkspaceService
@@ -34,8 +37,8 @@ class PreviewService:
 
     async def _build(
         self, workspace: GitWorkspace, user_id: str, selection: list[str] | None, include_format: str | None = None, build_dir: Path | None = None
-    ) -> str:
-        """Run the build and return the output prefix; into the workspace's `build/` only under `build_locks`."""
+    ) -> dict[str, Any]:
+        """Run the build and return its `output_file` prefix and `problems`; into the workspace's `build/` only under `build_locks`."""
         async with user_build_locks(user_id):
             build_info = await self.build_service.build(
                 workspace_path=workspace.abs_path,
@@ -46,8 +49,13 @@ class PreviewService:
                 build_dir=build_dir,
             )
         if build_info.get("status") != "success":
+            if "problems" in build_info:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={"message": build_info["message"], "problems": build_info["problems"]},
+                )
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=build_info.get("message"))
-        return build_info["output_file"]
+        return build_info
 
     async def _prepare(self, workspace: GitWorkspace) -> None:
         """Install the workspace's toolchain before a build takes any lock, so a long install doesn't block e.g. GET .../previews/current."""
@@ -79,11 +87,39 @@ class PreviewService:
         await self._prepare(workspace)
         # One lock per workspace: every build writes into the same build/ directory
         async with build_locks(workspace_id):
-            prefix = await self._build(workspace, user_id, selection)
-            html = await self._get_preview_files(workspace, file_prefix=prefix)
+            problems = []
+            try:
+                build_info = await self._build(workspace, user_id, selection)
+                problems = build_info["problems"]
+                html = await self._get_preview_files(workspace, file_prefix=build_info["output_file"])
+            except HTTPException as e:
+                problems = e.detail["problems"] if isinstance(e.detail, dict) else [*problems, {"severity": "error", "message": str(e.detail)}]
+                self._report(db, workspace_id, selection, problems)
+                raise
+            self._report(db, workspace_id, selection, problems)
 
         self.broker.emit(workspace_id, EventType.PREVIEW_GENERATED, actor_user_id=user_id, selection=selection)
         return html
+
+    def _report(self, db: Session, workspace_id: str, selection: list[str], problems: list[dict[str, Any]]) -> None:
+        """Replace the workspace's `build` report, under `build_locks` so it is the one of the last build."""
+        errors = sum(problem["severity"] == "error" for problem in problems)
+        report_status = "failed" if errors else "succeeded"
+        db.merge(
+            ProblemReport(
+                workspace_id=workspace_id, check="build", status=report_status, finished=datetime.now(UTC), selection=selection, problems=problems
+            )
+        )
+        db.commit()
+        # Without an actor, so the client that built gets it too
+        self.broker.emit(
+            workspace_id, EventType.PROBLEMS_UPDATED, check="build", status=report_status, errors=errors, warnings=len(problems) - errors
+        )
+
+    def get_problems(self, db: Session, workspace_id: str, user_id: str) -> ProblemReportsResponse:
+        workspace = self.workspace_service.get_workspace_by_id(db, workspace_id, user_id)
+        reports = db.query(ProblemReport).filter(ProblemReport.workspace_id == workspace.id)
+        return ProblemReportsResponse(**{report.check: ProblemReportResponse.model_validate(report) for report in reports})
 
     async def get_current_preview(self, db: Session, workspace_id: str, user_id: str):
         """The owner's last build for the workspace's selection, without building."""
@@ -197,7 +233,7 @@ class PreviewService:
         await self._prepare(workspace)
         build_dir = Path(tempfile.mkdtemp(prefix="ceos-ard-download-"))
         try:
-            prefix = await self._build(workspace, user_id, selection, include_format=format, build_dir=build_dir)
+            prefix = (await self._build(workspace, user_id, selection, include_format=format, build_dir=build_dir))["output_file"]
             document = BuildService.artifact(Path(f"{prefix}.{format}"), build_dir)
             if not document:
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="The build produced no document")

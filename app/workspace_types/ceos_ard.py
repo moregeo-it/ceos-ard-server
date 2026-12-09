@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import hashlib
+import json
 import logging
 import re
 import shutil
@@ -166,8 +167,8 @@ FILE_TYPES = {
 CLI_PACKAGE = "ceos-ard-cli"
 CLI_PYPROJECT_URL = "https://raw.githubusercontent.com/ceos-org/ceos-ard-cli/v{version}/pyproject.toml"
 REQUIREMENTS_FILE = "requirements.txt"
-# The first version ceos-org/ceos-ard pinned in requirements.txt
-MIN_CLI_VERSION = Version("0.4.0")
+# The first version that prints the problems of a build as JSON
+MIN_CLI_VERSION = Version("0.8.0")
 MAX_REQUIREMENTS_SIZE = 4096
 REQUIREMENT_PATH = re.compile(r"^[\\/]?requirements[\\/](.+)\.ya?ml$")
 
@@ -246,6 +247,25 @@ async def cli_toolchain_spec(version: str) -> ToolchainSpec:
         raise
     except (httpx.HTTPError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as e:
         raise ToolchainError(f"What CEOS-ARD CLI {version} needs can't be found out right now, try again later") from e
+
+
+def cli_problems(stdout: bytes) -> list[dict[str, Any]] | None:
+    """The problems `--format json` printed, with only the fields of the API's `Problem`; None if stdout is no list of them."""
+    try:
+        items = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(items, list):
+        return None
+    problems = []
+    for item in items:
+        # Workspace content can influence the output, so only what the API documents
+        if not isinstance(item, dict) or item.get("severity") not in ("error", "warning") or not isinstance(item.get("message"), str):
+            continue
+        problem = {key: item[key] for key in ("file", "pfs") if isinstance(item.get(key), str) and item[key]}
+        problem |= {key: item[key] for key in ("line", "column") if type(item.get(key)) is int and item[key] >= 1}
+        problems.append(problem | {"severity": item["severity"], "message": item["message"]})
+    return problems
 
 
 @dataclass
@@ -333,7 +353,10 @@ class CeosArdType(WorkspaceType):
     def build_command(self, workspace_path: Path, selection: list[str], output_prefix: str, include_format: str | None) -> list[str]:
         # The flags disable the formats
         disabled = [f"--{format}" for format in ("pdf", "docx") if format != include_format]
-        return ["ceos-ard", "generate", *selection, "-o", output_prefix, "-i", str(workspace_path), *disabled]
+        return ["ceos-ard", "generate", *selection, "-o", output_prefix, "-i", str(workspace_path), *disabled, "-f", "json"]
+
+    def build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
+        return cli_problems(stdout)
 
     def output_name(self, selection: list[str]) -> str:
         if not selection:

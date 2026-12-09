@@ -1465,6 +1465,10 @@ paths:
 
         Owner only: a build writes into the workspace, and this build is what everyone else sees.
         Other users fetch it with `GET .../previews/current`. Builds the workspace's saved selection.
+
+        Every build, successful or not, replaces the `build` report of `GET .../problems` and publishes
+        `problems.updated`, also to the client that built, before the response is sent. Warnings of a
+        successful build are only available there. `preview.generated` is only published for successful builds.
       operationId: generatePreview
       tags:
         - Previews
@@ -1513,11 +1517,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          description: |
+            The content has problems the CLI couldn't build the document with, e.g. invalid YAML or an
+            unknown PFS. `detail.problems` lists them, warnings included. The CLI removes the outputs of
+            a failed build, so `GET .../previews/current` answers 404 until the next successful build.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuildError'
         '500':
           description: |
-            The preview could not be built, e.g. invalid content, a `requirements.txt` that doesn't
-            name a valid CLI version, or a build that took too long or needed too much memory.
-            `detail` says why.
+            The preview could not be built for another reason than its content, e.g. a `requirements.txt`
+            that doesn't name a valid CLI version, or a build that took too long, needed too much memory
+            or printed too much. `detail` says why.
           content:
             application/json:
               schema:
@@ -1593,6 +1606,41 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           description: The file could not be rendered, or rendering took too long or needed too much memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /workspaces/{workspaceId}/problems:
+    get:
+      summary: Get the problems of the workspace
+      description: |-
+        The last report of each check that found problems in the workspace's content, for all roles.
+        Clients fetch it when they open a workspace and on `problems.updated`.
+
+        Only `build` exists for now: the last preview build (`POST .../previews`), successful or not.
+        Downloads are not reported here, only in their own response. A check that never ran has no
+        key. Reports are kept across server restarts and replaced by the next run of the check.
+      operationId: getProblems
+      tags:
+        - Previews
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: The last report of each check
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemReports'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
@@ -1802,8 +1850,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          description: |
+            The content has problems the CLI couldn't build the document with; `detail.problems` lists them.
+            Not reported in `GET .../problems`, which only has the owner's preview build.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuildError'
         '500':
-          description: The document could not be built
+          description: The document could not be built for another reason than its content, e.g. it took too long
           content:
             application/json:
               schema:
@@ -2995,6 +3051,109 @@ components:
               items:
                 type: object
 
+    BuildError:
+      type: object
+      description: The error body of a build that failed because of the content.
+      required:
+        - detail
+      properties:
+        detail:
+          type: object
+          required:
+            - message
+            - problems
+          properties:
+            message:
+              type: string
+              description: A summary for the user, e.g. "Generating the document failed with 2 errors".
+            problems:
+              type: array
+              items:
+                $ref: '#/components/schemas/Problem'
+
+    Problem:
+      type: object
+      description: |-
+        A problem the CLI found in the content, with the fields it prints with `--format json`.
+        Problems of a whole PFS, e.g. while rendering it, have `pfs` instead of `file`; problems of a
+        combined document of several PFS can have neither.
+      required:
+        - severity
+        - message
+      properties:
+        file:
+          type: string
+          description: The file with the problem, relative to the workspace, without a leading `/`.
+          example: pfs/SR/document.yaml
+        pfs:
+          type: string
+          description: The PFS with the problem, if it can't be assigned to a file.
+          example: SR
+        line:
+          type: integer
+          minimum: 1
+          description: The line in `file`, if known.
+        column:
+          type: integer
+          minimum: 1
+          description: The column in `line`, if known.
+        severity:
+          type: string
+          enum:
+            - error
+            - warning
+          description: Errors fail the check; warnings, e.g. deprecated building blocks, don't.
+        message:
+          type: string
+
+    ProblemReport:
+      type: object
+      description: The result of one run of a check.
+      required:
+        - status
+        - finished
+        - problems
+      properties:
+        status:
+          type: string
+          enum:
+            - succeeded
+            - failed
+          description: |-
+            `failed` if the check found errors or couldn't run, e.g. a build that took too long. A check
+            that couldn't run has one problem without `file` and `pfs` that says why.
+        finished:
+          type: string
+          format: date-time
+        selection:
+          type: array
+          items:
+            type: string
+          description: The selection the check ran for, for checks that depend on it. Always present for `build`.
+        problems:
+          type: array
+          items:
+            $ref: '#/components/schemas/Problem'
+
+    ProblemReports:
+      type: object
+      description: The last report of each check, by check. Only `build` exists for now.
+      properties:
+        build:
+          $ref: '#/components/schemas/ProblemReport'
+      example:
+        build:
+          status: failed
+          finished: '2026-12-09T10:00:00Z'
+          selection:
+            - SR
+          problems:
+            - file: pfs/SR/document.yaml
+              line: 3
+              column: 1
+              severity: error
+              message: "Unknown PFS 'XYZ'"
+
     ProposalTitle:
       type: string
       description: Title of the proposal (GitHub Pull Request)
@@ -3574,6 +3733,7 @@ components:
         - workspace.updated
         - preview.generated
         - preview.preparing
+        - problems.updated
         - collaborator.revoked
         - collaborator.updated
         - thread.created
@@ -3596,6 +3756,7 @@ components:
         - `workspace.updated`: title, description, selection or status changed via `PATCH .../{workspaceId}` (see `fields`); refetch the workspace. Archiving sends `workspace.archived` instead.
         - `preview.generated`: the owner generated the preview via `POST .../previews` (see `selection`); every other client fetches `GET .../previews/current`.
         - `preview.preparing`: a preview or download waits for the toolchain of the workspace's CLI version to be installed (see `toolchain`), up to a few minutes.
+        - `problems.updated`: a check replaced its report (see `check`); every client fetches `GET .../problems`.
         - `collaborator.revoked`: access revoked via `DELETE .../collaborators/{collaboratorId}`; sent only to the target (see `target_user_id`) and closes their connection.
         - `collaborator.updated`: the owner changed the target's mode via `PATCH .../collaborators/{collaboratorId}`; sent only to the target, who refetches the workspace for its new `viewer_role`.
         - `thread.created`: a comment thread was started via `POST .../threads` (see `thread`).
@@ -3644,6 +3805,7 @@ components:
         - $ref: '#/components/schemas/WorkspaceEventWorkspaceUpdated'
         - $ref: '#/components/schemas/WorkspaceEventPreviewGenerated'
         - $ref: '#/components/schemas/WorkspaceEventPreviewPreparing'
+        - $ref: '#/components/schemas/WorkspaceEventProblemsUpdated'
         - $ref: '#/components/schemas/WorkspaceEventCollaboratorRevoked'
         - $ref: '#/components/schemas/WorkspaceEventCollaboratorUpdated'
         - $ref: '#/components/schemas/WorkspaceEventThreadCreated'
@@ -3667,6 +3829,7 @@ components:
           workspace.updated: '#/components/schemas/WorkspaceEventWorkspaceUpdated'
           preview.generated: '#/components/schemas/WorkspaceEventPreviewGenerated'
           preview.preparing: '#/components/schemas/WorkspaceEventPreviewPreparing'
+          problems.updated: '#/components/schemas/WorkspaceEventProblemsUpdated'
           collaborator.revoked: '#/components/schemas/WorkspaceEventCollaboratorRevoked'
           collaborator.updated: '#/components/schemas/WorkspaceEventCollaboratorUpdated'
           thread.created: '#/components/schemas/WorkspaceEventThreadCreated'
@@ -4005,6 +4168,41 @@ components:
               type: string
               description: The toolchain being installed, e.g. `ceos-ard-cli-0.5.9`.
               example: ceos-ard-cli-0.5.9
+
+    WorkspaceEventProblemsUpdated:
+      description: |
+        A check replaced its report of `GET .../problems`, e.g. after every preview build. Sent to every
+        client of the workspace, the one that started the check included, so `actor_user_id` is `null`.
+        Carries a summary; clients fetch the problems themselves.
+      allOf:
+        - $ref: '#/components/schemas/WorkspaceEventBase'
+        - type: object
+          required:
+            - check
+            - status
+            - errors
+            - warnings
+          properties:
+            type:
+              const: problems.updated
+            check:
+              type: string
+              enum:
+                - build
+              description: The check whose report changed.
+            status:
+              type: string
+              enum:
+                - succeeded
+                - failed
+            errors:
+              type: integer
+              minimum: 0
+              description: The number of problems with `severity` `error`.
+            warnings:
+              type: integer
+              minimum: 0
+              description: The number of problems with `severity` `warning`.
 
     WorkspaceEventWorkspaceDeleted:
       description: |
