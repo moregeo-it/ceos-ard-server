@@ -2373,6 +2373,98 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /workspaces/{workspaceId}/thread-reads:
+    get:
+      summary: When you last read the comment threads of a workspace
+      description: |
+        Your own read times, one per thread you have read. A thread is unread for you while it is open
+        and has a comment of someone else, not deleted, created after `read_at` or never read.
+        Starting a thread or replying marks it read. Everyone with access has read times.
+      operationId: listThreadReads
+      tags:
+        - Comments
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Your read times of the threads of the workspace
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ThreadRead'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /workspaces/{workspaceId}/threads/{threadId}/read:
+    put:
+      summary: Mark a comment thread as read
+      description: |
+        Sets your read time of the thread to now; it never moves back. Everyone with access can, also
+        on an archived workspace. Sends no event, as read times are your own.
+      operationId: markThreadRead
+      tags:
+        - Comments
+      parameters:
+        - $ref: '#/components/parameters/ClientId'
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/ThreadId'
+      responses:
+        '200':
+          description: Your read time of the thread
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadRead'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Workspace or thread not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /threads/unread:
+    get:
+      summary: The number of unread comment threads per workspace
+      description: |
+        For the workspaces you own or that are shared with you, those with threads unread for you, as
+        `GET /workspaces/{workspaceId}/thread-reads` defines them.
+      operationId: listUnreadThreads
+      tags:
+        - Comments
+      responses:
+        '200':
+          description: The workspaces with unread threads
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UnreadThreads'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /workspaces/{workspaceId}/collaborators:
     get:
       summary: List the collaborators of a workspace
@@ -4556,6 +4648,34 @@ components:
           minLength: 1
           maxLength: 10000
           description: The first comment in Markdown.
+
+    ThreadRead:
+      type: object
+      required:
+        - thread_id
+        - read_at
+      properties:
+        thread_id:
+          type: string
+          format: uuid
+        read_at:
+          type: string
+          format: date-time
+          description: When you last read the thread
+
+    UnreadThreads:
+      type: object
+      required:
+        - workspace_id
+        - unread_threads
+      properties:
+        workspace_id:
+          type: string
+          format: uuid
+        unread_threads:
+          type: integer
+          minimum: 1
+          description: The threads with comments of others that you haven't read
 
     ThreadUpdateRequest:
       type: object

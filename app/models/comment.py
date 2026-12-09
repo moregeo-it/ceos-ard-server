@@ -72,3 +72,16 @@ class Comment(Base):
 
     def __repr__(self):
         return f"<Comment id={self.id} thread_id={self.thread_id}>"
+
+
+class CommentThreadRead(Base):
+    """When a user last read a thread. Unread: open, with a comment of someone else created after it or never read."""
+
+    __tablename__ = "comment_thread_reads"
+
+    thread_id = Column(String, ForeignKey("comment_threads.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    read_at = Column(UTCDateTime, nullable=False)
+
+    def __repr__(self):
+        return f"<CommentThreadRead thread_id={self.thread_id} user_id={self.user_id}>"

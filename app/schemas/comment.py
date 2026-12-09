@@ -50,3 +50,13 @@ class ThreadUpdateRequest(BaseModel):
 
 class CommentRequest(BaseModel):
     body: CommentBody
+
+
+class ThreadReadResponse(BaseModel):
+    thread_id: str
+    read_at: datetime = Field(description="When the user last read the thread")
+
+
+class UnreadThreadsResponse(BaseModel):
+    workspace_id: str
+    unread_threads: int = Field(description="The threads with comments of others that the user hasn't read")

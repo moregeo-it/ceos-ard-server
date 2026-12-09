@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING
 
 import pygit2
 from fastapi import HTTPException, status
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.comment import Comment, CommentThread, ThreadStatus
+from app.models.comment import Comment, CommentThread, CommentThreadRead, ThreadStatus
 from app.models.user import User
 from app.models.workspace import GitWorkspace, WorkspaceStatus
 from app.models.workspace_share import AccessMode
@@ -166,6 +167,8 @@ class CommentService:
             )
             thread.comments.append(self._new_comment(user, request.body, now))
             db.add(thread)
+            db.flush()
+            self._mark_read(db, thread.id, user, now)
             db.commit()
             result = serialize_thread(thread, workspace)
             self._emit(workspace, EventType.THREAD_CREATED, user, result)
@@ -197,6 +200,7 @@ class CommentService:
         now = datetime.now(UTC)
         thread.comments.append(self._new_comment(user, request.body, now))
         thread.updated_at = now
+        self._mark_read(db, thread.id, user, now)
         db.commit()
         result = serialize_thread(thread, workspace)
         self._emit(workspace, EventType.THREAD_UPDATED, user, result)
@@ -247,6 +251,61 @@ class CommentService:
         result = serialize_thread(thread, workspace)
         self._emit(workspace, EventType.THREAD_UPDATED, user, result)
         return result
+
+    async def list_reads(self, db: Session, workspace_id: str, user: User) -> list[dict]:
+        workspace = self._workspace(db, workspace_id, user, write=False)
+        reads = (
+            db.query(CommentThreadRead)
+            .join(CommentThread, CommentThread.id == CommentThreadRead.thread_id)
+            .filter(CommentThread.workspace_id == workspace.id, CommentThreadRead.user_id == user.id)
+            .all()
+        )
+        return [{"thread_id": read.thread_id, "read_at": read.read_at} for read in reads]
+
+    async def mark_read(self, db: Session, workspace_id: str, thread_id: str, user: User) -> dict:
+        """Also on archived workspaces and for viewers: reading changes nothing for others."""
+        workspace = self._workspace(db, workspace_id, user, write=False)
+        thread = self._thread(db, workspace, thread_id)
+        read = self._mark_read(db, thread.id, user, datetime.now(UTC))
+        db.commit()
+        return {"thread_id": read.thread_id, "read_at": read.read_at}
+
+    def unread_counts(self, db: Session, user: User) -> list[dict]:
+        """The number of unread threads per workspace the user has access to, for the workspaces with any."""
+        workspace_ids = [workspace.id for workspace in self.workspace_service.get_user_workspaces(db, user)]
+        if not workspace_ids:
+            return []
+        # The newest comment of someone else per thread
+        latest = (
+            db.query(Comment.thread_id, func.max(Comment.created_at).label("created_at"))
+            .filter(Comment.author_github_id != user.external_id, Comment.deleted_at.is_(None))
+            .group_by(Comment.thread_id)
+            .subquery()
+        )
+        read = and_(CommentThreadRead.thread_id == CommentThread.id, CommentThreadRead.user_id == user.id)
+        rows = (
+            db.query(CommentThread.workspace_id, func.count(CommentThread.id))
+            .join(latest, latest.c.thread_id == CommentThread.id)
+            .outerjoin(CommentThreadRead, read)
+            .filter(
+                CommentThread.workspace_id.in_(workspace_ids),
+                CommentThread.status == ThreadStatus.OPEN,
+                or_(CommentThreadRead.read_at.is_(None), latest.c.created_at > CommentThreadRead.read_at),
+            )
+            .group_by(CommentThread.workspace_id)
+            .all()
+        )
+        return [{"workspace_id": workspace_id, "unread_threads": count} for workspace_id, count in rows]
+
+    @staticmethod
+    def _mark_read(db: Session, thread_id: str, user: User, at: datetime) -> CommentThreadRead:
+        read = db.get(CommentThreadRead, (thread_id, user.id))
+        if read is None:
+            read = CommentThreadRead(thread_id=thread_id, user_id=user.id, read_at=at)
+            db.add(read)
+        elif read.read_at < at:
+            read.read_at = at
+        return read
 
     @staticmethod
     def _new_comment(user: User, body: str, now: datetime) -> Comment:

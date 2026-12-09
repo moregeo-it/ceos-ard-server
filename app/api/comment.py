@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.dependencies import get_comment_service
-from app.schemas.comment import CommentRequest, ThreadCreateRequest, ThreadResponse, ThreadUpdateRequest
+from app.schemas.comment import CommentRequest, ThreadCreateRequest, ThreadReadResponse, ThreadResponse, ThreadUpdateRequest, UnreadThreadsResponse
 from app.services.auth_service import require_github_user
 from app.services.comment_service import CommentService
 from app.utils.http_utils import internal_errors
@@ -128,3 +128,51 @@ async def delete_comment(
     if thread is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     return thread
+
+
+@router.get(
+    "/workspaces/{workspace_id}/thread-reads",
+    summary="When you last read the comment threads of a workspace",
+    response_model=list[ThreadReadResponse],
+    status_code=status.HTTP_200_OK,
+)
+async def list_thread_reads(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict[str, Any] = Depends(require_github_user),
+    comment_service: CommentService = Depends(get_comment_service),
+):
+    with internal_errors("list thread reads", logger):
+        return await comment_service.list_reads(db=db, workspace_id=workspace_id, user=current_user["user"])
+
+
+@router.put(
+    "/workspaces/{workspace_id}/threads/{thread_id}/read",
+    summary="Mark a comment thread as read",
+    response_model=ThreadReadResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def mark_thread_read(
+    workspace_id: str,
+    thread_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict[str, Any] = Depends(require_github_user),
+    comment_service: CommentService = Depends(get_comment_service),
+):
+    with internal_errors("mark thread read", logger):
+        return await comment_service.mark_read(db=db, workspace_id=workspace_id, thread_id=thread_id, user=current_user["user"])
+
+
+@router.get(
+    "/threads/unread",
+    summary="The number of unread comment threads per workspace",
+    response_model=list[UnreadThreadsResponse],
+    status_code=status.HTTP_200_OK,
+)
+async def list_unread_threads(
+    db: Session = Depends(get_db),
+    current_user: dict[str, Any] = Depends(require_github_user),
+    comment_service: CommentService = Depends(get_comment_service),
+):
+    with internal_errors("count unread threads", logger):
+        return comment_service.unread_counts(db=db, user=current_user["user"])

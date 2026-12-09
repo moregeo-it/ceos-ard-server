@@ -546,3 +546,68 @@ def test_links_never_lower_access(client, user, workspace, stranger, events, mon
 
     response = joining.post(f"/shares/{links['readonly']}/redeem")
     assert response.json()["workspace"]["viewer_role"] == "comment"
+
+
+def unread(client: TestClient, workspace: dict) -> int:
+    response = client.get("/threads/unread")
+    assert response.status_code == 200, response.text
+    return next((entry["unread_threads"] for entry in response.json() if entry["workspace_id"] == workspace["id"]), 0)
+
+
+def mark_read(client: TestClient, workspace: dict, thread: dict) -> dict:
+    response = client.put(threads_url(workspace, thread["id"], "read"))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_threads_are_unread_until_read_and_after_comments_of_others(client, user, workspace, commenter):
+    other = share(workspace, user, commenter, AccessMode.COMMENT)
+    thread = start_thread(client, workspace)
+    # Your own threads and replies are read
+    assert unread(client, workspace) == 0
+    assert unread(other, workspace) == 1
+    assert other.get(f"/workspaces/{workspace['id']}/thread-reads").json() == []
+
+    read = mark_read(other, workspace, thread)
+    assert read["thread_id"] == thread["id"]
+    assert other.get(f"/workspaces/{workspace['id']}/thread-reads").json() == [read]
+    assert unread(other, workspace) == 0
+
+    response = client.post(threads_url(workspace, thread["id"], "comments"), json={"body": "Any news?"})
+    assert response.status_code == 201, response.text
+    assert unread(other, workspace) == 1
+    response = other.post(threads_url(workspace, thread["id"], "comments"), json={"body": "Yes"})
+    assert response.status_code == 201, response.text
+    assert unread(other, workspace) == 0
+    assert unread(client, workspace) == 1
+
+    # Only open threads, so reopening makes it unread again
+    response = other.patch(threads_url(workspace, thread["id"]), json={"status": "resolved"})
+    assert response.status_code == 200, response.text
+    assert unread(client, workspace) == 0
+    response = other.patch(threads_url(workspace, thread["id"]), json={"status": "open"})
+    assert response.status_code == 200, response.text
+    assert unread(client, workspace) == 1
+
+
+def test_deleted_comments_of_others_are_not_unread(client, user, workspace, commenter):
+    other = share(workspace, user, commenter, AccessMode.COMMENT)
+    thread = start_thread(other, workspace, body="Typo")
+    assert unread(client, workspace) == 1
+    response = other.delete(threads_url(workspace, thread["id"], "comments", thread["comments"][0]["id"]))
+    assert response.status_code == 204, response.text
+    assert unread(client, workspace) == 0
+
+
+def test_viewers_mark_threads_read_also_when_archived(client, user, workspace, viewer, stranger):
+    thread = start_thread(client, workspace)
+    reader = share(workspace, user, viewer, AccessMode.READONLY)
+    assert unread(reader, workspace) == 1
+    response = client.patch(f"/workspaces/{workspace['id']}", json={"status": "archived"})
+    assert response.status_code == 200, response.text
+
+    mark_read(reader, workspace, thread)
+    assert unread(reader, workspace) == 0
+    response = client_of(stranger).put(threads_url(workspace, thread["id"], "read"))
+    assert response.status_code == 404, response.text
+    assert unread(client_of(stranger), workspace) == 0
