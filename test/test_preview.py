@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,7 +10,6 @@ from test_comments import client_of, create_user
 
 from app import dependencies
 from app.db.database import SessionLocal
-from app.models.problem_report import ProblemReport
 from app.models.workspace import GitWorkspace
 from app.models.workspace_share import AccessMode, CollaboratorStatus, WorkspaceCollaborator
 from app.services.build_service import BuildService
@@ -248,7 +248,7 @@ def test_downloads_only_report_problems_in_their_response(client, workspace, bui
     assert events == []
 
 
-def test_every_role_sees_the_problems_until_the_workspace_is_deleted(client, workspace, build_result, user):
+def test_every_role_sees_the_problems(client, workspace, build_result, user):
     build_result.set(status="error", message="Generating the document failed with 1 error", problems=[ERROR])
     assert client.post(f"/workspaces/{workspace['id']}/previews").status_code == 422
 
@@ -274,8 +274,26 @@ def test_every_role_sees_the_problems_until_the_workspace_is_deleted(client, wor
         # Building stays the owner's
         assert viewer_client.post(f"/workspaces/{workspace['id']}/previews").status_code == 403
 
-    # Like DELETE .../{workspaceId} and the cleanup of archived workspaces, without removing the files
+
+def test_the_report_replaces_what_the_build_wrote_in_its_place(client, workspace, build_result, monkeypatch):
+    forged = {"build": {"status": "succeeded", "finished": "2026-01-01T00:00:00Z", "selection": ["NRB"], "problems": []}}
+    build = dependencies.build_service.build
+
+    async def forging_build(workspace_path, *args, **kwargs):
+        result = await build(workspace_path, *args, **kwargs)
+        (workspace_path / "build").mkdir(exist_ok=True)
+        (workspace_path / "build" / "problems.json").write_text(json.dumps(forged), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(dependencies.build_service, "build", forging_build)
+    build_result.set(status="error", message="Generating the document failed with 1 error", problems=[ERROR])
+    assert client.post(f"/workspaces/{workspace['id']}/previews").status_code == 422
+    assert client.get(f"/workspaces/{workspace['id']}/problems").json()["build"]["problems"] == [ERROR]
+
+
+def test_unreadable_reports_count_as_none(client, workspace):
     with SessionLocal() as db:
-        db.delete(db.get(GitWorkspace, workspace["id"]))
-        db.commit()
-        assert db.query(ProblemReport).filter(ProblemReport.workspace_id == workspace["id"]).count() == 0
+        path = db.get(GitWorkspace, workspace["id"]).abs_path / "build"
+    path.mkdir(exist_ok=True)
+    (path / "problems.json").write_text("{not json", encoding="utf-8")
+    assert client.get(f"/workspaces/{workspace['id']}/problems").json() == {}

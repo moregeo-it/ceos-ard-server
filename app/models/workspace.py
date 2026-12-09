@@ -54,7 +54,6 @@ class GitWorkspace(Base):
     user = relationship("User", back_populates="workspaces")
     collaborators = relationship("WorkspaceCollaborator", back_populates="workspace", cascade="all, delete-orphan")
     shares = relationship("WorkspaceShare", back_populates="workspace", cascade="all, delete-orphan")
-    problem_reports = relationship("ProblemReport", back_populates="workspace", cascade="all, delete-orphan")
 
     @property
     def abs_path(self) -> Path:

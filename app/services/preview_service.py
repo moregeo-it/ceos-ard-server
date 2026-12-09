@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -11,13 +12,13 @@ from typing import Any, BinaryIO
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models.problem_report import ProblemReport
 from app.models.workspace import GitWorkspace, WorkspaceStatus
 from app.schemas.events import EventType
 from app.schemas.problems import ProblemReportResponse, ProblemReportsResponse
 from app.services.build_service import BuildService
 from app.services.events_service import EventBroker, event_broker
 from app.services.workspace_service import WorkspaceService
+from app.utils import limits
 from app.utils.limits import FileTooLarge
 from app.utils.locks import build_locks, user_build_locks
 from app.utils.sandbox import BuildOutOfMemory
@@ -25,6 +26,9 @@ from app.utils.toolchains import ToolchainError, toolchains
 from app.utils.validation import normalize_workspace_path, validate_workspace_path
 
 logger = logging.getLogger(__name__)
+
+# In the build folder, which goes with the workspace; the CLI writes no .json there
+PROBLEMS_FILE = "problems.json"
 
 
 class PreviewService:
@@ -94,32 +98,50 @@ class PreviewService:
                 html = await self._get_preview_files(workspace, file_prefix=build_info["output_file"])
             except HTTPException as e:
                 problems = e.detail["problems"] if isinstance(e.detail, dict) else [*problems, {"severity": "error", "message": str(e.detail)}]
-                self._report(db, workspace_id, selection, problems)
+                await self._report(workspace, selection, problems)
                 raise
-            self._report(db, workspace_id, selection, problems)
+            await self._report(workspace, selection, problems)
 
         self.broker.emit(workspace_id, EventType.PREVIEW_GENERATED, actor_user_id=user_id, selection=selection)
         return html
 
-    def _report(self, db: Session, workspace_id: str, selection: list[str], problems: list[dict[str, Any]]) -> None:
+    async def _report(self, workspace: GitWorkspace, selection: list[str], problems: list[dict[str, Any]]) -> None:
         """Replace the workspace's `build` report, under `build_locks` so it is the one of the last build."""
         errors = sum(problem["severity"] == "error" for problem in problems)
-        report_status = "failed" if errors else "succeeded"
-        db.merge(
-            ProblemReport(
-                workspace_id=workspace_id, check="build", status=report_status, finished=datetime.now(UTC), selection=selection, problems=problems
-            )
-        )
-        db.commit()
+        report = ProblemReportResponse(status="failed" if errors else "succeeded", finished=datetime.now(UTC), selection=selection, problems=problems)
+        try:
+            await asyncio.to_thread(self._write_reports, workspace.abs_path, ProblemReportsResponse(build=report))
+        except OSError as e:
+            logger.error(f"Can't store the problems of workspace {workspace.id}: {e}")
         # Without an actor, so the client that built gets it too
         self.broker.emit(
-            workspace_id, EventType.PROBLEMS_UPDATED, check="build", status=report_status, errors=errors, warnings=len(problems) - errors
+            workspace.id, EventType.PROBLEMS_UPDATED, check="build", status=report.status, errors=errors, warnings=len(problems) - errors
         )
 
-    def get_problems(self, db: Session, workspace_id: str, user_id: str) -> ProblemReportsResponse:
+    @staticmethod
+    def _write_reports(workspace_path: Path, reports: ProblemReportsResponse) -> None:
+        build_dir = workspace_path / "build"
+        # The build can write there: no symlink to follow, and replacing the file replaces a link left in its place
+        if build_dir.is_symlink() or (build_dir.exists() and not build_dir.resolve().is_relative_to(workspace_path.resolve())):
+            raise OSError("The build folder of the workspace is not a folder")
+        build_dir.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=build_dir, prefix=".problems-", suffix=".json", delete=False) as file:
+            file.write(reports.model_dump_json(exclude_none=True))
+        os.replace(file.name, build_dir / PROBLEMS_FILE)
+
+    async def get_problems(self, db: Session, workspace_id: str, user_id: str) -> ProblemReportsResponse:
         workspace = self.workspace_service.get_workspace_by_id(db, workspace_id, user_id)
-        reports = db.query(ProblemReport).filter(ProblemReport.workspace_id == workspace.id)
-        return ProblemReportsResponse(**{report.check: ProblemReportResponse.model_validate(report) for report in reports})
+        # Not while a build runs, which can write anything into build/
+        async with build_locks(workspace_id):
+            path = BuildService.artifact(workspace.abs_path / "build" / PROBLEMS_FILE, workspace.abs_path / "build")
+            if not path:
+                return ProblemReportsResponse()
+            try:
+                limits.check_read_size(path.stat().st_size, path.name, limits.MAX_TEXT_SIZE)
+                return ProblemReportsResponse.model_validate_json(path.read_bytes())
+            except (OSError, ValueError, FileTooLarge) as e:
+                logger.warning(f"Can't read the problems of workspace {workspace_id}: {e}")
+                return ProblemReportsResponse()
 
     async def get_current_preview(self, db: Session, workspace_id: str, user_id: str):
         """The owner's last build for the workspace's selection, without building."""

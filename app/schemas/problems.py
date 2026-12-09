@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 
 class Problem(BaseModel):
@@ -14,8 +14,6 @@ class Problem(BaseModel):
 
 
 class ProblemReportResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     status: Literal["succeeded", "failed"]
     finished: datetime
     selection: list[str] | None = None

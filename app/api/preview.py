@@ -91,7 +91,7 @@ async def get_problems(
     preview_service: PreviewService = Depends(get_preview_service),
 ):
     with internal_errors("get problems", logger):
-        return preview_service.get_problems(db=db, workspace_id=workspace_id, user_id=current_user["user"].id)
+        return await preview_service.get_problems(db=db, workspace_id=workspace_id, user_id=current_user["user"].id)
 
 
 @router.get(
