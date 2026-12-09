@@ -10,7 +10,7 @@
 # 3. Ensure required variables are set in .env file in project root:
 #    - GITHUB_SERVICE_TOKEN (the token itself)
 #    - GITHUB_SERVICE_TOKEN_EXPIRES_AT (format: YYYY-MM-DD)
-# 4. Optional: Configure email alerts in .env (ALERT_EMAIL_TO, SMTP_* settings)
+# 4. Optional: Configure email alerts in .env (ALERT_EMAIL_TO, EMAIL_FROM, SMTP_* settings)
 # 5. Create logs directory: mkdir -p logs
 # 6. Install: crontab crontab.production
 # 7. Verify: crontab -l
@@ -64,7 +64,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/USER/.pi
 # Requirements:
 #   - GITHUB_SERVICE_TOKEN must be set in .env file
 #   - GITHUB_SERVICE_TOKEN_EXPIRES_AT must be set in .env (format: YYYY-MM-DD)
-# Optional: Configure email alerts (ALERT_EMAIL_TO, SMTP_* in .env)
+# Optional: Configure email alerts (ALERT_EMAIL_TO, EMAIL_FROM, SMTP_* in .env)
 #
 0 9 * * 1 cd ~/ceos-ard-server && pixi run python scripts/check_token_expiry.py >> logs/token_check.log 2>&1
 
