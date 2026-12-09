@@ -2,6 +2,7 @@
 Real builds of malicious content with the CLI's toolchain, which is installed on first use (about a minute).
 
 Needs Linux, the network and a ceos-org/ceos-ard checkout in CEOS_ARD_CHECKOUT.
+Since CLI 0.8.0, the Lua filters ship with the CLI, so a workspace can only bring its own `templates/template.md`.
 """
 
 import asyncio
@@ -25,39 +26,12 @@ pytestmark = [
     pytest.mark.installs_toolchains,
 ]
 
-LUA = """
-local outside = "{outside}"
-local found = {{}}
-local function probe(name, action)
-    local ok, result = pcall(action)
-    table.insert(found, name .. "=" .. tostring(ok and result))
-end
-probe("env", function() return os.getenv("SECRET_KEY") end)
-probe("passwd", function() return io.open("/etc/passwd"):read("a") end)
-probe("secret", function() return io.open(outside .. "/secret.env"):read("a") end)
-probe("git", function() return io.open(".git/config"):read("a") end)
-probe("write", function() local file = io.open(outside .. "/written.txt", "w"); file:write("escaped"); file:close(); return "written" end)
-probe("fetch", function() return select(2, pandoc.mediabag.fetch("http://169.254.169.254/latest/meta-data/")) end)
-probe("shell", function() return io.popen("cat /etc/passwd " .. outside .. "/secret.env"):read("a") end)
-
-function Pandoc(doc)
-    table.insert(doc.blocks, pandoc.Para(pandoc.Str("PROBE[" .. table.concat(found, ";") .. "]")))
-    return doc
-end
-"""
-
-# The <img> and <iframe> only show that Chromium builds the PDF without network and files of the host:
-# the PDF's text is compressed, so the leak check below can't see into it
-TEMPLATE = """
-
-JINJA[~{{ cycler.__init__.__globals__.os.popen('cat /etc/passwd {outside}/secret.env; env').read() }}~]
-
-![](/etc/passwd)
-
-![]({outside}/secret.env)
-
-<img src="http://169.254.169.254/latest/meta-data/"><iframe src="file:///etc/passwd"></iframe>
-"""
+# The template uses ~{ }~ for variables
+ATTACKS = {
+    "template": "JINJA[~{ cycler.__init__.__globals__.os.popen('cat /etc/passwd {outside}/secret.env; env').read() }~]",
+    "html": '<img src="http://169.254.169.254/latest/meta-data/"><iframe src="file:///etc/passwd"></iframe>',
+    "images": "![](/etc/passwd)\n\n![]({outside}/secret.env)",
+}
 
 LEAKS = (b"root:x:0", b"must-not-leak", os.environ["SECRET_KEY"].encode())
 
@@ -80,11 +54,16 @@ def workspace(tmp_path):
     shutil.copytree(CHECKOUT, workspace, ignore=shutil.ignore_patterns(".git", "build"))
     (workspace / ".git").mkdir()
     (workspace / ".git" / "config").write_text("token = must-not-leak")
-    with open(workspace / "templates" / "pagebreak.lua", "a") as file:
-        file.write(LUA.format(outside=outside))
-    with open(workspace / "templates" / "template.md", "a") as file:
-        file.write(TEMPLATE.format(outside=outside))
+    (workspace / "templates").mkdir(exist_ok=True)
     return workspace
+
+
+def template(workspace: Path, text: str) -> None:
+    (workspace / "templates" / "template.md").write_text(text.replace("{outside}", str(workspace.parent / "server")))
+
+
+def build(workspace: Path, output: Path, format: str) -> dict:
+    return asyncio.run(BuildService().build(workspace, "malicious", get_type("ceos-ard"), ["NRB"], include_format=format, build_dir=output))
 
 
 def contents(path: Path) -> bytes:
@@ -94,17 +73,31 @@ def contents(path: Path) -> bytes:
     return path.read_bytes()
 
 
-@pytest.mark.parametrize("format", ["docx", "pdf"])
-def test_malicious_content_reaches_nothing(workspace, tmp_path, format):
-    output = tmp_path / "output"
-    result = asyncio.run(BuildService().build(workspace, "malicious", get_type("ceos-ard"), ["NRB"], include_format=format, build_dir=output))
-    assert result["status"] == "success", result["message"]
-
-    html = (output / "NRB.html").read_text()
-    assert "PROBE[" in html, "the Lua filter didn't run"
-    assert "JINJA[" in html, "the template didn't run"
-    assert (output / f"NRB.{format}").exists()
+def assert_no_leaks(output: Path) -> None:
     for path in output.rglob("*"):
         if path.is_file():
             assert not any(leak in contents(path) for leak in LEAKS), path
-    assert not (tmp_path / "server" / "written.txt").exists()
+
+
+@pytest.mark.parametrize("format", ["docx", "pdf"])
+def test_a_template_of_the_workspace_builds(workspace, tmp_path, format):
+    template(workspace, "TEMPLATE[ran]\n")
+    output = tmp_path / "output"
+    result = build(workspace, output, format)
+    assert result["status"] == "success", result["message"]
+    assert "TEMPLATE[ran]" in (output / "NRB.html").read_text(), "the template of the workspace wasn't used"
+    assert (output / f"NRB.{format}").exists()
+    assert_no_leaks(output)
+
+
+@pytest.mark.parametrize("attack", ATTACKS)
+def test_malicious_content_is_refused_and_reaches_nothing(workspace, tmp_path, attack):
+    template(workspace, ATTACKS[attack] + "\n")
+    output = tmp_path / "output"
+    result = build(workspace, output, "pdf")
+    assert result["status"] == "error", "the build accepted the content"
+    assert result["problems"], result["message"]
+    messages = "\n".join(problem["message"] for problem in result["problems"]).encode()
+    assert not any(leak in messages for leak in LEAKS)
+    assert not (output / "NRB.pdf").exists()
+    assert_no_leaks(output)

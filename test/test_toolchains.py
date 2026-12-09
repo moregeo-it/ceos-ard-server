@@ -323,7 +323,8 @@ def test_builds_that_write_too_much_are_stopped_and_removed(client, workspace, f
     assert response.status_code == 500, response.text
     assert response.json()["detail"] == "Generating the document wrote too much and was stopped."
     with SessionLocal() as db:
-        assert not (db.get(GitWorkspace, workspace["id"]).abs_path / "build").exists()
+        # Only the report of the build is left
+        assert [path.name for path in (db.get(GitWorkspace, workspace["id"]).abs_path / "build").iterdir()] == ["problems.json"]
 
 
 def test_cli_versions_without_json_problems_are_refused(tmp_path):

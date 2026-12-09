@@ -57,7 +57,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ceos-org/ceos-ard
-          ref: 899901f21befd8f7f4c041ec32d4ea12d953820f
+          ref: 1ad77cf753441627013b4798add2b1ffd9095f3f
           path: ceos-ard
 
       - name: Run tests
