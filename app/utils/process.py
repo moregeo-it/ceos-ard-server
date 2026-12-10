@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from app.utils.limits import KB, MB
+from app.utils.limits import KB, MAX_OUTPUT, MB
 
 # The only environment variables commands get: .env is loaded into the server's environment, and
 # its secrets must not reach builds, which run content from the workspaces
@@ -41,10 +41,6 @@ _ENV_KEYS = (
     "HOMEDRIVE",
     "HOMEPATH",
 )
-
-
-# What a command may make the server hold in memory per stream, e.g. a build printing in a loop
-MAX_OUTPUT = 16 * MB
 
 
 class OutputTooLarge(Exception):

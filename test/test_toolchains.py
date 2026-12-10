@@ -17,7 +17,7 @@ from app.utils import limits
 from app.utils.cli_utils import check_toolchains_root
 from app.utils.toolchains import Toolchain, ToolchainError, Toolchains, ToolchainSpec, _manifest, toolchains
 from app.workspace_types import get_type
-from app.workspace_types.ceos_ard import cli_problems, cli_toolchain_spec, cli_version
+from app.workspace_types.ceos_ard import cli_toolchain_spec, cli_version, parse_cli_problems
 
 CLI_PYPROJECT = """
 [project]
@@ -229,7 +229,7 @@ def test_builds_print_their_problems_as_json():
     ids=["empty", "text", "no list", "too deep"],
 )
 def test_output_that_is_no_list_of_problems_is_not_read(stdout):
-    assert cli_problems(stdout) is None
+    assert parse_cli_problems(stdout) is None
 
 
 def test_builds_that_fail_because_of_the_content_answer_with_their_problems(client, workspace, fake_toolchains):

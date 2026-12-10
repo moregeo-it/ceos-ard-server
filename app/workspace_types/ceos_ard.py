@@ -249,7 +249,7 @@ async def cli_toolchain_spec(version: str) -> ToolchainSpec:
         raise ToolchainError(f"What CEOS-ARD CLI {version} needs can't be found out right now, try again later") from e
 
 
-def cli_problems(stdout: bytes) -> list[dict[str, Any]] | None:
+def parse_cli_problems(stdout: bytes) -> list[dict[str, Any]] | None:
     """The problems `--format json` printed, with only the fields of the API's `Problem`; None if stdout is no list of them."""
     try:
         items = json.loads(stdout)
@@ -355,8 +355,8 @@ class CeosArdType(WorkspaceType):
         disabled = [f"--{format}" for format in ("pdf", "docx") if format != include_format]
         return ["ceos-ard", "generate", *selection, "-o", output_prefix, "-i", str(workspace_path), *disabled, "-f", "json"]
 
-    def build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
-        return cli_problems(stdout)
+    def parse_build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
+        return parse_cli_problems(stdout)
 
     def output_name(self, selection: list[str]) -> str:
         if not selection:

@@ -98,14 +98,14 @@ class PreviewService:
                 html = await self._get_preview_files(workspace, file_prefix=build_info["output_file"])
             except HTTPException as e:
                 problems = e.detail["problems"] if isinstance(e.detail, dict) else [*problems, {"severity": "error", "message": str(e.detail)}]
-                await self._report(workspace, selection, problems)
+                await self._store_report(workspace, selection, problems)
                 raise
-            await self._report(workspace, selection, problems)
+            await self._store_report(workspace, selection, problems)
 
         self.broker.emit(workspace_id, EventType.PREVIEW_GENERATED, actor_user_id=user_id, selection=selection)
         return html
 
-    async def _report(self, workspace: GitWorkspace, selection: list[str], problems: list[dict[str, Any]]) -> None:
+    async def _store_report(self, workspace: GitWorkspace, selection: list[str], problems: list[dict[str, Any]]) -> None:
         """Replace the workspace's `build` report, under `build_locks` so it is the one of the last build."""
         errors = sum(problem["severity"] == "error" for problem in problems)
         report = ProblemReportResponse(status="failed" if errors else "succeeded", finished=datetime.now(UTC), selection=selection, problems=problems)

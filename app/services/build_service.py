@@ -140,7 +140,7 @@ class BuildService:
             await asyncio.to_thread(shutil.rmtree, output_dir, ignore_errors=True)
             return error("Generating the document wrote too much and was stopped.")
 
-        problems = workspace_type.build_problems(process.stdout)
+        problems = workspace_type.parse_build_problems(process.stdout)
         if process.returncode == 0:
             return {"status": "success", "message": "Build completed successfully.", "output_file": output_file, "problems": problems or []}
         errors = sum(problem["severity"] == "error" for problem in problems or [])

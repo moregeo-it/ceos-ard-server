@@ -215,7 +215,7 @@ class WorkspaceType:
     # Environment variables for the build command
     build_env: ClassVar[dict[str, str]] = {}
 
-    def build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
+    def parse_build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
         """The problems the build command printed, as in the API's `Problem`; None if it printed none the server can read."""
         return None
 

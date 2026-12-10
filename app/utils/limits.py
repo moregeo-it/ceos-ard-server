@@ -14,6 +14,8 @@ TEXT_EXTENSIONS = frozenset(
 )
 # The preview HTML a build writes, which the server reads to add the Edit buttons
 MAX_PREVIEW_SIZE = 16 * MB
+# What a command may make the server hold in memory per stream, e.g. a build printing in a loop
+MAX_OUTPUT = 16 * MB
 
 
 class FileTooLarge(ValueError):
