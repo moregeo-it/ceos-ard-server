@@ -87,6 +87,16 @@ class Settings:
 
     SHARING_MODES_ENABLED: list[str] = os.getenv("SHARING_MODES_ENABLED", "readonly,comment").split(",")
 
+    # Sender of all emails; ALERT_EMAIL_FROM is the former name. Without a sender and SMTP_HOST, no emails are sent.
+    EMAIL_FROM: str | None = os.getenv("EMAIL_FROM") or os.getenv("ALERT_EMAIL_FROM")
+    SMTP_HOST: str | None = os.getenv("SMTP_HOST")
+    SMTP_PORT: int | None = int(os.getenv("SMTP_PORT")) if os.getenv("SMTP_PORT") else None
+    SMTP_MODE: str = os.getenv("SMTP_MODE", "tls").lower()
+    SMTP_USER: str | None = os.getenv("SMTP_USER")
+    SMTP_PASSWORD: str | None = os.getenv("SMTP_PASSWORD")
+    # Recipient of the operator alerts of the maintenance scripts
+    ALERT_EMAIL_TO: str | None = os.getenv("ALERT_EMAIL_TO")
+
     CLIENT_URL: str = CLIENT_URL
     AUTH_SUCCESS_CLIENT_REDIRECT: str = os.getenv("AUTH_SUCCESS_CLIENT_REDIRECT", f"{CLIENT_URL}/auth/callback")
 

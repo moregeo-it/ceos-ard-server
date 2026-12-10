@@ -404,13 +404,14 @@ Set the token expiration date in `.env` (REQUIRED):
 GITHUB_SERVICE_TOKEN_EXPIRES_AT=2027-03-15  # Format: YYYY-MM-DD
 ```
 
-**Email alerts** (optional - configure SMTP in `.env`):
+**Email alerts** (optional - configure the sender and SMTP in `.env`, shared with the server):
 - 14 days before expiry - Early warning
 - 7 days before expiry - Urgent warning
 - When expired - Critical alert
 
 ```bash
 ALERT_EMAIL_TO=admin@example.com
+EMAIL_FROM=ceos-ard-server@example.com
 SMTP_HOST=smtp.example.com
 SMTP_PORT=465
 SMTP_MODE=ssl
