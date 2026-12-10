@@ -35,6 +35,8 @@ class EventType(str, Enum):
     THREAD_UPDATED = "thread.updated"
     # The last comment was deleted and nothing was left of the thread; carries `thread_id`
     THREAD_DELETED = "thread.deleted"
+    # The user marked a thread read; sent only to them, so their other tabs update; carries `read`
+    THREAD_READ = "thread.read"
     WORKSPACE_ARCHIVED = "workspace.archived"
     WORKSPACE_DELETED = "workspace.deleted"
     # The owner opened, edited, closed or reopened the pull request; sent only to the owner, as the
