@@ -18,6 +18,7 @@ from app.models.workspace_share import AccessMode
 from app.schemas.comment import CommentRequest, ThreadCreateRequest, ThreadResponse, ThreadUpdateRequest
 from app.schemas.events import EventType
 from app.services.events_service import EventBroker, event_broker
+from app.services.share_service import workspace_members
 from app.utils.git_utils import get_renamed_files
 from app.utils.locks import run_exclusive
 from app.utils.validation import normalize_workspace_path, validate_workspace_path
@@ -130,7 +131,8 @@ class CommentService:
         return comment
 
     def _emit(self, workspace: GitWorkspace, event_type: EventType, user: User, thread: dict) -> None:
-        self.broker.emit(workspace.id, event_type, actor_user_id=user.id, path=thread["path"], thread=thread)
+        """Also to the members' user streams, as comments change the unread counts of their workspace list."""
+        self.broker.emit(workspace.id, event_type, actor_user_id=user.id, users=workspace_members(workspace), path=thread["path"], thread=thread)
 
     async def list_threads(self, db: Session, workspace_id: str, user: User) -> list[dict]:
         workspace = self._workspace(db, workspace_id, user, write=False)
@@ -243,7 +245,14 @@ class CommentService:
             result = serialize_thread(thread, workspace)
             db.delete(thread)
             db.commit()
-            self.broker.emit(workspace.id, EventType.THREAD_DELETED, actor_user_id=user.id, path=result["path"], thread_id=result["id"])
+            self.broker.emit(
+                workspace.id,
+                EventType.THREAD_DELETED,
+                actor_user_id=user.id,
+                users=workspace_members(workspace),
+                path=result["path"],
+                thread_id=result["id"],
+            )
             return None
 
         thread.updated_at = now
@@ -268,31 +277,35 @@ class CommentService:
         thread = self._thread(db, workspace, thread_id)
         read = self._mark_read(db, thread.id, user, datetime.now(UTC))
         db.commit()
-        return {"thread_id": read.thread_id, "read_at": read.read_at}
+        result = {"thread_id": read.thread_id, "read_at": read.read_at}
+        # Only to the reader: their other tabs and their workspace list
+        self.broker.emit(workspace.id, EventType.THREAD_READ, actor_user_id=user.id, target_user_id=user.id, users=[user.id], read=result)
+        return result
 
     def unread_counts(self, db: Session, user: User) -> list[dict]:
         """The number of unread threads per workspace the user has access to, for the workspaces with any."""
         workspace_ids = [workspace.id for workspace in self.workspace_service.get_user_workspaces(db, user)]
         if not workspace_ids:
             return []
-        # The newest comment of someone else per thread
+        # The newest comment of someone else per open thread of these workspaces
         latest = (
-            db.query(Comment.thread_id, func.max(Comment.created_at).label("created_at"))
-            .filter(Comment.author_github_id != user.external_id, Comment.deleted_at.is_(None))
-            .group_by(Comment.thread_id)
-            .subquery()
-        )
-        read = and_(CommentThreadRead.thread_id == CommentThread.id, CommentThreadRead.user_id == user.id)
-        rows = (
-            db.query(CommentThread.workspace_id, func.count(CommentThread.id))
-            .join(latest, latest.c.thread_id == CommentThread.id)
-            .outerjoin(CommentThreadRead, read)
+            db.query(CommentThread.workspace_id, Comment.thread_id, func.max(Comment.created_at).label("created_at"))
+            .join(CommentThread, CommentThread.id == Comment.thread_id)
             .filter(
                 CommentThread.workspace_id.in_(workspace_ids),
                 CommentThread.status == ThreadStatus.OPEN,
-                or_(CommentThreadRead.read_at.is_(None), latest.c.created_at > CommentThreadRead.read_at),
+                Comment.author_github_id != user.external_id,
+                Comment.deleted_at.is_(None),
             )
-            .group_by(CommentThread.workspace_id)
+            .group_by(CommentThread.workspace_id, Comment.thread_id)
+            .subquery()
+        )
+        read = and_(CommentThreadRead.thread_id == latest.c.thread_id, CommentThreadRead.user_id == user.id)
+        rows = (
+            db.query(latest.c.workspace_id, func.count(latest.c.thread_id))
+            .outerjoin(CommentThreadRead, read)
+            .filter(or_(CommentThreadRead.read_at.is_(None), latest.c.created_at > CommentThreadRead.read_at))
+            .group_by(latest.c.workspace_id)
             .all()
         )
         return [{"workspace_id": workspace_id, "unread_threads": count} for workspace_id, count in rows]

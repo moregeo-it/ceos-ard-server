@@ -121,7 +121,8 @@ def test_start_a_thread(client, user, workspace, events):
     assert [comment["body"] for comment in thread["comments"]] == ["Is this definition right?"]
     assert threads(client, workspace) == [thread]
 
-    assert events == [("thread.created", {"actor_user_id": user.id, "path": FILE, "thread": thread})]
+    # Also to the members' user streams
+    assert events == [("thread.created", {"actor_user_id": user.id, "users": [user.id], "path": FILE, "thread": thread})]
     with SessionLocal() as db:
         assert db.get(CommentThread, thread["id"]).repository == "ceos-org/ceos-ard"
 
@@ -196,7 +197,8 @@ def test_only_authors_edit_their_comments(client, user, workspace, commenter, ev
     comment = response.json()["comments"][0]
     assert comment["body"] == "Is this definition still right?"
     assert comment["edited_at"] is not None
-    assert events[-1] == ("thread.updated", {"actor_user_id": commenter.id, "path": FILE, "thread": response.json()})
+    members = [user.id, commenter.id]
+    assert events[-1] == ("thread.updated", {"actor_user_id": commenter.id, "users": members, "path": FILE, "thread": response.json()})
 
 
 def test_delete_comments(client, user, workspace, commenter, events):
@@ -223,7 +225,7 @@ def test_delete_comments(client, user, workspace, commenter, events):
     response = client.delete(threads_url(workspace, thread["id"], "comments", reply))
     assert response.status_code == 204, response.text
     assert threads(client, workspace) == []
-    assert events[-1] == ("thread.deleted", {"actor_user_id": user.id, "path": FILE, "thread_id": thread["id"]})
+    assert events[-1] == ("thread.deleted", {"actor_user_id": user.id, "users": [user.id, commenter.id], "path": FILE, "thread_id": thread["id"]})
 
 
 def test_comments_with_replies_after_them_become_placeholders(client, workspace, events):
@@ -588,6 +590,26 @@ def test_threads_are_unread_until_read_and_after_comments_of_others(client, user
     response = other.patch(threads_url(workspace, thread["id"]), json={"status": "open"})
     assert response.status_code == 200, response.text
     assert unread(client, workspace) == 1
+
+
+def test_comments_and_reads_reach_the_user_streams(client, user, workspace, commenter):
+    other = share(workspace, user, commenter, AccessMode.COMMENT)
+    with client.websocket_connect("/events") as own, other.websocket_connect("/events") as others:
+        thread = start_thread(other, workspace)
+        created = own.receive_json()
+        assert created == created | {"type": "thread.created", "workspace_id": workspace["id"]}
+        assert others.receive_json()["type"] == "thread.created"
+
+        read = mark_read(client, workspace, thread)
+        event = own.receive_json()
+        assert event == event | {"type": "thread.read", "workspace_id": workspace["id"], "target_user_id": user.id}
+        assert event["read"]["thread_id"] == read["thread_id"]
+        assert datetime.fromisoformat(event["read"]["read_at"]) == datetime.fromisoformat(read["read_at"])
+
+        # Only to the reader: the other user's next event is the rename
+        response = client.patch(f"/workspaces/{workspace['id']}", json={"title": "Renamed"})
+        assert response.status_code == 200, response.text
+        assert others.receive_json()["type"] == "workspace.updated"
 
 
 def test_deleted_comments_of_others_are_not_unread(client, user, workspace, commenter):

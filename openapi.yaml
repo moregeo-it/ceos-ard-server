@@ -634,7 +634,8 @@ paths:
         It carries `workspace.created`, `workspace.updated`, `workspace.archived`, `workspace.deleted`,
         `collaborator.added`, `collaborator.updated` and `collaborator.revoked`, each with the
         `workspace_id` it is about, plus the `{"type":"ping"}` heartbeat. None of them closes the
-        connection.
+        connection. It also carries `thread.created`, `thread.updated`, `thread.deleted` and
+        `thread.read`, as they change the unread counts of `GET /threads/unread`.
 
         Handshake, close codes and echo filtering are those of `GET /workspaces/{workspaceId}/events`,
         without the access check: `4003` only means the account isn't a GitHub account.
@@ -2412,7 +2413,7 @@ paths:
       summary: Mark a comment thread as read
       description: |
         Sets your read time of the thread to now; it never moves back. Everyone with access can, also
-        on an archived workspace. Sends no event, as read times are your own.
+        on an archived workspace. Sends `thread.read` only to you, for your other tabs.
       operationId: markThreadRead
       tags:
         - Comments
@@ -3671,6 +3672,7 @@ components:
         - thread.created
         - thread.updated
         - thread.deleted
+        - thread.read
         - workspace.archived
         - workspace.deleted
         - proposal.updated
@@ -3693,6 +3695,7 @@ components:
         - `thread.created`: a comment thread was started via `POST .../threads` (see `thread`).
         - `thread.updated`: a thread was resolved or reopened, or one of its comments was added, edited or deleted (see `thread`). Threads also follow `file.renamed`, and `file.reverted` with an `old_path`, without an event of their own: clients move them like the file. Likewise, they follow files renamed on GitHub with `workspace.synced`, which clients answer by reloading the threads.
         - `thread.deleted`: the last comment of a thread was deleted and nothing was left of it (see `thread_id`). Threads can't be deleted as such.
+        - `thread.read`: the user marked a thread read via `PUT .../threads/{threadId}/read` (see `read`); sent only to them (see `target_user_id`).
         - `workspace.archived`: workspace archived via `PATCH .../{workspaceId}`.
         - `workspace.deleted`: workspace deleted via `DELETE .../{workspaceId}`; closes the connection for everyone.
         - `proposal.updated`: the owner opened, edited, closed or reopened the pull request via `PUT .../proposal`; sent only to the owner (see `proposal`).
@@ -3741,6 +3744,7 @@ components:
         - $ref: '#/components/schemas/WorkspaceEventThreadCreated'
         - $ref: '#/components/schemas/WorkspaceEventThreadUpdated'
         - $ref: '#/components/schemas/WorkspaceEventThreadDeleted'
+        - $ref: '#/components/schemas/WorkspaceEventThreadRead'
         - $ref: '#/components/schemas/WorkspaceEventWorkspaceArchived'
         - $ref: '#/components/schemas/WorkspaceEventWorkspaceDeleted'
         - $ref: '#/components/schemas/WorkspaceEventProposalUpdated'
@@ -3764,6 +3768,7 @@ components:
           thread.created: '#/components/schemas/WorkspaceEventThreadCreated'
           thread.updated: '#/components/schemas/WorkspaceEventThreadUpdated'
           thread.deleted: '#/components/schemas/WorkspaceEventThreadDeleted'
+          thread.read: '#/components/schemas/WorkspaceEventThreadRead'
           workspace.archived: '#/components/schemas/WorkspaceEventWorkspaceArchived'
           workspace.deleted: '#/components/schemas/WorkspaceEventWorkspaceDeleted'
           proposal.updated: '#/components/schemas/WorkspaceEventProposalUpdated'
@@ -4001,6 +4006,26 @@ components:
               description: The user id this event is delivered to (never broadcast to other subscribers).
             mode:
               $ref: '#/components/schemas/AccessMode'
+
+    WorkspaceEventThreadRead:
+      description: |
+        The user marked a thread read via `PUT .../threads/{threadId}/read`. Delivered only to that
+        user (see `target_user_id`), on the workspace stream and on their user stream, so their other
+        tabs and their workspace list update.
+      allOf:
+        - $ref: '#/components/schemas/WorkspaceEventBase'
+        - type: object
+          required:
+            - target_user_id
+            - read
+          properties:
+            type:
+              const: thread.read
+            target_user_id:
+              type: string
+              description: The reader's user id (never broadcast to other subscribers).
+            read:
+              $ref: '#/components/schemas/ThreadRead'
 
     WorkspaceEventProposalUpdated:
       description: |
