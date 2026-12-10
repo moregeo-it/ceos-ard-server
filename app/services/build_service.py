@@ -140,7 +140,15 @@ class BuildService:
             await asyncio.to_thread(shutil.rmtree, output_dir, ignore_errors=True)
             return error("Generating the document wrote too much and was stopped.")
 
+        problems = workspace_type.parse_build_problems(process.stdout)
         if process.returncode == 0:
-            return {"status": "success", "message": "Build completed successfully.", "output_file": output_file}
-        logger.error(f"Build failed for workspace {workspace_id} with code {process.returncode}: {process.stderr.decode(errors='replace')[-2000:]}")
+            return {"status": "success", "message": "Build completed successfully.", "output_file": output_file, "problems": problems or []}
+        errors = sum(problem["severity"] == "error" for problem in problems or [])
+        if errors:
+            message = f"Generating the document failed with {errors} error{'' if errors == 1 else 's'}"
+            return {**error(message), "problems": problems}
+        logger.error(
+            f"Build failed for workspace {workspace_id} with code {process.returncode}: "
+            f"stderr: {process.stderr.decode(errors='replace')[-2000:]} stdout: {process.stdout.decode(errors='replace')[-2000:]}"
+        )
         return error("Generating document failed, likely one of the changes caused an issue (e.g., invalid YAML).")

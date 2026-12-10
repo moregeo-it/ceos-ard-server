@@ -215,6 +215,10 @@ class WorkspaceType:
     # Environment variables for the build command
     build_env: ClassVar[dict[str, str]] = {}
 
+    def parse_build_problems(self, stdout: bytes) -> list[dict[str, Any]] | None:
+        """The problems the build command printed, as in the API's `Problem`; None if it printed none the server can read."""
+        return None
+
     def output_name(self, selection: list[str]) -> str:
         """The outputs of a selection relative to the build folder, without extension; raises SelectionError for invalid selections.
 

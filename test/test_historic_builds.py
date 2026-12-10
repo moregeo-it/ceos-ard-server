@@ -28,13 +28,9 @@ pytestmark = [
     pytest.mark.installs_toolchains,
 ]
 
-# The commits of ceos-org/ceos-ard that changed requirements.txt, and the version each one gets
+# The commits of ceos-org/ceos-ard that changed requirements.txt to a version the server builds with (MIN_CLI_VERSION), and the version each one gets
 PINS = [
-    ("0909206", "0.4.0"),
-    ("d66f84f", "0.5.0"),
-    ("dd71122", "0.5.2"),
-    ("fb805e3", "0.5.4"),
-    ("899901f", "0.5.9"),
+    ("1ad77cf", "0.8.0"),
 ]
 
 

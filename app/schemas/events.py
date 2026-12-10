@@ -27,6 +27,8 @@ class EventType(str, Enum):
     PREVIEW_GENERATED = "preview.generated"
     # A preview or download waits for the toolchain of the workspace's CLI version to be installed
     PREVIEW_PREPARING = "preview.preparing"
+    # A check replaced its report of GET .../problems, e.g. after every preview build; sent to every client
+    PROBLEMS_UPDATED = "problems.updated"
     COLLABORATOR_REVOKED = "collaborator.revoked"
     # The owner changed this user's mode; sent only to that user, who refetches the workspace
     COLLABORATOR_UPDATED = "collaborator.updated"
