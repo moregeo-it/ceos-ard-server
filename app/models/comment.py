@@ -33,6 +33,8 @@ class CommentThread(Base):
     # Earlier paths of the file, oldest first, from renames
     previous_paths = Column(JSON, nullable=False, default=list)
     status = Column(SQLAlchemyEnum(ThreadStatus), nullable=False, default=ThreadStatus.OPEN)
+    # Selected text the thread is on (see app/utils/text_anchor.py); null for the whole file
+    anchor = Column(JSON, nullable=True)
 
     created_by_user_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_by_github_id = Column(String, nullable=False)
